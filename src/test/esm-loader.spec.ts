@@ -23,6 +23,7 @@ import {
 } from './helpers';
 import { join, resolve } from 'path';
 import * as expect from 'expect';
+import { project as fsProject } from '@TypeStrong/fs-fixture-builder';
 import type { NodeLoaderHooksAPI2 } from '../';
 import { pathToFileURL } from 'url';
 
@@ -43,6 +44,51 @@ test.suite('esm', (test) => {
     expect(r.err).toBe(null);
     expect(r.stdout).toBe('foo bar baz biff libfoo\n');
   });
+
+  test.suite("Yarn Plug'n'Play", (test) => {
+    test.if(semver.satisfies(process.versions.node, '>=16.17 <17 || >=18.6'));
+
+    test('resolves package exports and remaps local TypeScript imports', async () => {
+      const project = fsProject('esm-pnp');
+      project.rm();
+      project.addFile('yarn.lock', '');
+      project.addFile('.yarnrc.yml', 'nodeLinker: pnp\npnpEnableEsmLoader: true\n');
+      project.addJsonFile('package.json', {
+        name: 'esm-pnp',
+        private: true,
+        type: 'module',
+        dependencies: { 'pnp-dependency': 'file:./dependency' },
+      });
+      project.addJsonFile('tsconfig.json', {
+        compilerOptions: { module: 'ESNext', moduleResolution: 'node' },
+        'ts-node': { transpileOnly: true },
+      });
+      project.addJsonFile('dependency/package.json', {
+        name: 'pnp-dependency',
+        version: '1.0.0',
+        type: 'module',
+        exports: { './feature': { import: './feature.js', require: './feature.cjs' } },
+      });
+      project.addFile('dependency/feature.js', "export default 'dependency';\n");
+      project.addFile('dependency/feature.cjs', "module.exports = 'commonjs';\n");
+      project.addFile('local.ts', "export const local: string = 'local';\n");
+      project.addFile(
+        'index.ts',
+        "import feature from 'pnp-dependency/feature';\nimport { local } from './local.js';\nconsole.log(feature, local);\n"
+      );
+      project.write();
+
+      const options = { cwd: project.cwd, env: { ...process.env, YARN_ENABLE_NETWORK: 'false' } };
+      const install = await exec('yarn install', options);
+      expect(install.err).toBe(null);
+
+      const loader = pathToFileURL(join(TEST_DIR, 'node_modules/ts-node/esm.mjs')).href;
+      const result = await exec(`yarn node --loader "${loader}" index.ts`, options);
+      expect(result.err).toBe(null);
+      expect(result.stdout.trim()).toBe('dependency local');
+    });
+  });
+
   test('should use source maps', async (t) => {
     const r = await exec(`${CMD_ESM_LOADER_WITHOUT_PROJECT} "throw error.ts"`, {
       cwd: join(TEST_DIR, './esm'),
