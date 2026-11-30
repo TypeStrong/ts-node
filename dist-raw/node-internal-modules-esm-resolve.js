@@ -49,7 +49,7 @@ const { getOptionValue } = require('./node-options');
 //   null;
 // disabled for now.  I am not sure if/how we should support this
 const policy = null;
-const { sep, relative } = require('path');
+const { sep, relative, join } = require('path');
 const preserveSymlinks = getOptionValue('--preserve-symlinks');
 const preserveSymlinksMain = getOptionValue('--preserve-symlinks-main');
 const typeFlag = getOptionValue('--input-type');
@@ -702,9 +702,20 @@ function parsePackageName(specifier, base) {
   return { packageName, packageSubpath, isScoped };
 }
 
+function resolvePackageSubpath(packageJSONUrl, packageSubpath, specifier, base, conditions) {
+  const packageConfig = getPackageConfig(fileURLToPath(packageJSONUrl), specifier, base);
+  if (packageConfig.exports !== undefined && packageConfig.exports !== null)
+    return packageExportsResolve(
+      packageJSONUrl, packageSubpath, packageConfig, base, conditions
+    ).resolved;
+  if (packageSubpath === '.')
+    return legacyMainResolve(packageJSONUrl, packageConfig, base);
+  return new URL(packageSubpath, packageJSONUrl);
+}
+
 /**
  * @param {string} specifier
- * @param {URL} base
+ * @param {string|URL} base
  * @param {Set<string>} conditions
  * @returns {URL}
  */
@@ -724,6 +735,25 @@ function packageResolve(specifier, base, conditions) {
     }
   }
 
+  // ts-node: let Plug'n'Play locate the package before applying ESM resolution.
+  const issuerPath = typeof CJSModule.findPnpApi === 'function' && StringPrototypeStartsWith(String(base), 'file:')
+    ? fileURLToPath(base)
+    : null;
+  const pnpapi = issuerPath === null ? null : CJSModule.findPnpApi(issuerPath);
+  if (pnpapi) {
+    const isPnpApi = packageName === 'pnpapi';
+    const packageLocation = pnpapi.resolveToUnqualified(
+      isPnpApi ? specifier : packageName, issuerPath);
+    if (packageLocation !== null) {
+      if (isPnpApi)
+        return pathToFileURL(packageLocation);
+
+      return resolvePackageSubpath(
+        pathToFileURL(join(packageLocation, 'package.json')), packageSubpath,
+        specifier, base, conditions);
+    }
+  }
+
   let packageJSONUrl =
     new URL('./node_modules/' + packageName + '/package.json', base);
   let packageJSONPath = fileURLToPath(packageJSONUrl);
@@ -740,15 +770,7 @@ function packageResolve(specifier, base, conditions) {
       continue;
     }
 
-    // Package match.
-    const packageConfig = getPackageConfig(packageJSONPath, specifier, base);
-    if (packageConfig.exports !== undefined && packageConfig.exports !== null)
-      return packageExportsResolve(
-        packageJSONUrl, packageSubpath, packageConfig, base, conditions
-      ).resolved;
-    if (packageSubpath === '.')
-      return legacyMainResolve(packageJSONUrl, packageConfig, base);
-    return new URL(packageSubpath, packageJSONUrl);
+    return resolvePackageSubpath(packageJSONUrl, packageSubpath, specifier, base, conditions);
     // Cross-platform root check.
   } while (packageJSONPath.length !== lastPath.length);
 
