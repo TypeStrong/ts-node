@@ -32,6 +32,9 @@ import type * as _nodeInternalModulesEsmGetFormat from '../dist-raw/node-interna
 import type * as _nodeInternalModulesCjsLoader from '../dist-raw/node-internal-modules-cjs-loader';
 import { Extensions, getExtensions } from './file-extensions';
 import { createTsTranspileModule } from './ts-transpile-module';
+import { TS7_SUPPORT } from './ts7/compat';
+import type { Ts7Support } from './ts7/compat';
+import { debug, debugFn } from './debug';
 import { assertScriptCanLoadAsCJS } from '../dist-raw/node-internal-modules-cjs-loader';
 
 export { TSCommon };
@@ -106,21 +109,10 @@ export const INSPECT_CUSTOM = util.inspect.custom || 'inspect';
 
 /**
  * Debugging `ts-node`.
+ *
+ * @internal
  */
-const shouldDebug = yn(env.TS_NODE_DEBUG);
-/** @internal */
-export const debug = shouldDebug
-  ? (...args: any) => console.log(`[ts-node ${new Date().toISOString()}]`, ...args)
-  : () => undefined;
-const debugFn = shouldDebug
-  ? <T, U>(key: string, fn: (arg: T) => U) => {
-      let i = 0;
-      return (x: T) => {
-        debug(key, x, ++i);
-        return fn(x);
-      };
-    }
-  : <T, U>(_: string, fn: (arg: T) => U) => fn;
+export { debug };
 
 /**
  * Export the current version.
@@ -577,7 +569,14 @@ export function createFromPreloadedConfig(foundConfigResult: ReturnType<typeof f
 
   const projectLocalResolveHelper = createProjectLocalResolveHelper(projectLocalResolveDir);
 
-  const ts = loadCompiler(compiler);
+  const ts = loadCompiler(compiler, projectLocalResolveDir);
+
+  /**
+   * TypeScript 7 replaced the in-process JavaScript compiler with a native one
+   * that is driven over a protocol.  `loadCompiler` returns a compatibility
+   * facade in that case, which exposes the native pieces we need here.
+   */
+  const ts7 = (ts as unknown as Record<PropertyKey, unknown>)[TS7_SUPPORT] as Ts7Support | undefined;
 
   // Experimental REPL await is not compatible targets lower than ES2018
   const targetSupportsTla = config.options.target! >= ts.ScriptTarget.ES2018;
@@ -792,7 +791,56 @@ export function createFromPreloadedConfig(foundConfigResult: ReturnType<typeof f
   const extensions = getExtensions(config, options, ts.version);
 
   // Use full language services when the fast option is disabled.
-  if (!transpileOnly) {
+  if (!transpileOnly && ts7) {
+    // TypeScript 7 has no in-process LanguageService or compiler host.  Its
+    // native compiler keeps a snapshot of the project and reports diagnostics
+    // for a file on request, so we do exactly that for the file we are about to
+    // run.  `--compiler-host` only selects which of TypeScript's two in-process
+    // implementations to use, and both do the same work, so it needs no
+    // equivalent here and is accepted as a no-op.
+    if (options.compilerHost) {
+      debug('--compiler-host has no effect with TypeScript 7; the native compiler is always used');
+    }
+    if (transformers) {
+      throw new Error(
+        "The 'transformers' option is not supported with TypeScript 7's native compiler.\n" +
+          "Custom transformers run inside TypeScript's in-process compiler, and TypeScript 7 removed that " +
+          'entirely: its API has no place to supply transformers, and its `typescript` entrypoint exports no ' +
+          'AST factory, visitors or `CustomTransformers` type, so transformer modules written for TypeScript 5 ' +
+          'cannot even be imported.\n' +
+          'Alternatives:\n' +
+          '  - run the transform as a build step, using tsc on typescript@5 together with ts-patch or ttypescript\n' +
+          '  - use a transpiler that supports transforms at runtime, for example `--transpiler ts-node/transpilers/swc` ' +
+          'with an @swc/core plugin configuration\n' +
+          '  - keep the transform out of the runtime path and rewrite the imports in the source'
+      );
+    }
+    const programHost = ts7.createProgramHost(config.options, config.fileNames);
+    getOutput = (code: string, fileName: string) => {
+      const diagnostics = filterDiagnostics(
+        programHost.getDiagnostics(fileName, code) as unknown as _ts.Diagnostic[],
+        diagnosticFilters
+      );
+      if (diagnostics.length) reportTSError(diagnostics);
+
+      const result = ts.transpileModule(code, {
+        fileName,
+        compilerOptions: config.options,
+        reportDiagnostics: false,
+      });
+
+      if (options.emit) {
+        const outDir = config.options.outDir ?? join(cwd, '.ts-node');
+        const outputPath = join(outDir, relative(cwd, fileName).replace(/\.(tsx?|mts|cts|jsx?)$/, '.js'));
+        ts.sys.writeFile(outputPath, result.outputText);
+      }
+
+      return [result.outputText, result.sourceMapText ?? '{}', false];
+    };
+
+    getTypeInfo = (code: string, fileName: string, position: number) =>
+      programHost.getTypeInfo(fileName, code, position);
+  } else if (!transpileOnly) {
     const fileContents = new Map<string, string>();
     const rootFileNames = new Set(config.fileNames);
     const cachedReadFile = cachedLookup(debugFn('readFile', readFile));
@@ -1125,13 +1173,27 @@ export function createFromPreloadedConfig(foundConfigResult: ReturnType<typeof f
     const compilerOptions = { ...config.options };
     if (overrideModuleType !== undefined) compilerOptions.module = overrideModuleType;
     let customTranspiler = createTranspiler?.(compilerOptions, nodeModuleEmitKind);
-    let tsTranspileModule = versionGteLt(ts.version, '4.7.0')
-      ? createTsTranspileModule(ts, {
-          compilerOptions,
-          reportDiagnostics: true,
-          transformers: transformers as _ts.CustomTransformers | undefined,
-        })
-      : undefined;
+    // `createTsTranspileModule` is a port of TypeScript's own transpiler, built
+    // on its in-process compiler internals.  TypeScript 7's native compiler has
+    // neither, but its own `transpileModule` already decides CJS vs ESM emit for
+    // `module: nodenext`, so all we have to do is force the module kind.
+    let tsTranspileModule =
+      !ts7 && versionGteLt(ts.version, '4.7.0')
+        ? createTsTranspileModule(ts, {
+            compilerOptions,
+            reportDiagnostics: true,
+            transformers: transformers as _ts.CustomTransformers | undefined,
+          })
+        : undefined;
+    const forcedModuleKind = ts7 && nodeModuleEmitKind !== undefined ? nodeModuleEmitKind : undefined;
+    const nativeCompilerOptions = forcedModuleKind
+      ? {
+          ...compilerOptions,
+          // [MUST_UPDATE_FOR_NEW_MODULEKIND]
+          module:
+            forcedModuleKind === 'nodeesm' ? ts.ModuleKind.ES2022 ?? ts.ModuleKind.ESNext : ts.ModuleKind.CommonJS,
+        }
+      : compilerOptions;
     return (code: string, fileName: string): SourceOutput => {
       let result: _ts.TranspileOutput;
       if (customTranspiler) {
@@ -1149,9 +1211,9 @@ export function createFromPreloadedConfig(foundConfigResult: ReturnType<typeof f
       } else {
         result = ts.transpileModule(code, {
           fileName,
-          compilerOptions,
+          compilerOptions: nativeCompilerOptions,
           reportDiagnostics: true,
-          transformers: transformers as _ts.CustomTransformers | undefined,
+          transformers: ts7 ? undefined : (transformers as _ts.CustomTransformers | undefined),
         });
       }
 
@@ -1420,10 +1482,19 @@ function filterDiagnostics(diagnostics: readonly _ts.Diagnostic[], filters: Diag
   return diagnostics.filter((d) =>
     filters.every(
       (f) =>
-        (!f.appliesToAllFiles && f.filenamesAbsolute.indexOf(d.file?.fileName!) === -1) ||
+        (!f.appliesToAllFiles && f.filenamesAbsolute.indexOf(diagnosticFileName(d)!) === -1) ||
         f.diagnosticsIgnored.indexOf(d.code) === -1
     )
   );
+}
+
+/**
+ * TypeScript 7's native compiler reports diagnostics with a flat `fileName`
+ * instead of a `SourceFile` under `file`.
+ * @internal
+ */
+function diagnosticFileName(d: _ts.Diagnostic): string | undefined {
+  return d.file?.fileName ?? (d as unknown as { fileName?: string }).fileName;
 }
 
 /**

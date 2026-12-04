@@ -70,7 +70,10 @@ export async function ctxRepl(t: ctxTsNode.T) {
       replService.start();
     }
 
-    stdin.write(input);
+    // Always terminate the last line.  A line that is only terminated by EOF is
+    // evaluated while the REPL is already closing, which loses its result
+    // prompt for asynchronous (top-level await) input.
+    stdin.write(/[\r\n]$/.test(input) ? input : `${input}\n`);
     stdin.end();
     const stdoutPromise = expectStream(stdout);
     const stderrPromise = expectStream(stderr);

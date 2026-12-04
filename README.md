@@ -81,6 +81,9 @@ The latest documentation can also be found on our website: <https://typestrong.o
         *   [experimentalSpecifierResolution](#experimentalspecifierresolution)
     *   [API Options](#api-options)
 *   [SWC](#swc-1)
+*   [TypeScript 7](#typescript-7)
+    *   [What changes](#what-changes)
+    *   [Custom transformers](#custom-transformers)
 *   [CommonJS vs native ECMAScript modules](#commonjs-vs-native-ecmascript-modules)
     *   [CommonJS](#commonjs)
     *   [Native ECMAScript modules](#native-ecmascript-modules)
@@ -777,6 +780,50 @@ Then add the following to your `tsconfig.json`.
 ```
 
 > SWC uses `@swc/helpers` instead of `tslib`.  If you have enabled `importHelpers`, you must also install `@swc/helpers`.
+
+# TypeScript 7
+
+[TypeScript 7](https://devblogs.microsoft.com/typescript/typescript-native-port/) is the native (Go) compiler.  ts-node supports it, with one caveat: use **TypeScript 7.1 or newer**.
+
+TypeScript 7 does not ship the classic in-process JavaScript compiler API.  Its npm package only reports the version, and the compiler runs as a separate native process which the
+[`typescript/sync`](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-7-1.html) subpath drives.  That surface gained single-file JavaScript emit in **7.1**;
+`7.0.x` has no way to turn TypeScript into JavaScript from JavaScript at all, so ts-node cannot run it:
+
+```text
+ts-node: typescript@7.0.2 cannot be used to execute TypeScript code.
+TypeScript 7 moved the compiler into a native binary, and only exposed a JavaScript API
+(including single-file emit) in 7.1.  The 7.0 line has no way to turn TypeScript into
+JavaScript from JavaScript.
+```
+
+Nothing needs to be configured.  Install TypeScript 7.1+ and run ts-node as usual:
+
+```shell
+npm i -D typescript@^7.1
+ts-node ./script.ts
+```
+
+`--transpile-only`, `--esm`, the REPL, `--showConfig`, `--swc` and `--transpiler` all work the same way they do with TypeScript 5.
+
+## What changes
+
+*   **Type checking** is delegated to the native compiler.  ts-node keeps a snapshot of your project in the compiler and asks it for the diagnostics of each file it executes, so
+    diagnostics, diagnostic codes and `--ignore-diagnostics` behave as before.
+*   **Transpilation** uses the native compiler's `transpileModule`, so emit matches `tsc` for your `tsconfig.json`.
+*   **`target`** below `es2015` is unavailable: TypeScript 7 removed ES3/ES5 emit.  An implicit `target` defaults to `ES2015` instead of `ES5`.
+*   **`--compiler-host`** is accepted and has no effect.  It only chooses between TypeScript's two in-process program implementations; with the native compiler there is only one.
+*   **`transformers`** is not supported, and cannot be: TypeScript 7 removed custom transformers from its API, and its `typescript` entrypoint exports no AST factory,
+    visitors or `CustomTransformers` type, so a transformer module written for TypeScript 5 cannot even be imported.  ts-node raises an explicit error explaining the alternatives.
+
+## Custom transformers
+
+TypeScript 7 has no custom-transformer hook: `program.emit()`, `transpileModule()` and the whole JavaScript API accept no transformers, and the `typescript` package exports
+neither `factory` nor `visitEachChild`.  Packages that rewrite module specifiers at emit time, such as
+[`typescript-transform-paths`](https://github.com/LeDDGroup/typescript-transform-paths), work by patching the TypeScript 5/6 JavaScript compiler with
+[`ts-patch`](https://github.com/nonara/ts-patch); their compatibility table stops at TypeScript 6, and under TypeScript 7 they fail to import.
+
+If you need that transformation, keep the build on TypeScript 5 or 6 (`tsc` plus `ts-patch`), or move it out of the runtime path.  ts-node will always raise a clear error rather
+than silently skipping your transform.
 
 # CommonJS vs native ECMAScript modules
 

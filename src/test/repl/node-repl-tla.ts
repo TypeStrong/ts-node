@@ -40,9 +40,15 @@ export async function upstreamTopLevelAwaitTests({ TEST_DIR, tsNodeUnderTest }: 
   const replServer = replService.startInternal({
     prompt: PROMPT,
     terminal: true,
-    useColors: true,
+    // Keep syntax highlighting out of these transcript assertions: readline
+    // takes its full-redraw path when colors are enabled, which writes the
+    // prompt again for every keystroke.  Enable colors after readline is
+    // initialized instead, exactly like node's own test does.
+    useColors: false,
     useGlobal: false,
   });
+  (replServer as unknown as { useColors: boolean }).useColors = true;
+  (replServer as unknown as { writer: { options: { colors: boolean } } }).writer.options.colors = true;
 
   function runAndWait(cmds: Array<string | Key>) {
     const promise = putIn.wait();
@@ -180,20 +186,38 @@ export async function upstreamTopLevelAwaitTests({ TEST_DIR, tsNodeUnderTest }: 
     ],
   ] as const;
 
-  for (const [input, expected = [`${input}\r`], options = {} as { line?: number }] of testCases) {
-    const toBeRun = input.split('\n');
-    const lines = await runAndWait(toBeRun);
-    if (Array.isArray(expected)) {
-      if (expected.length === 1) expected.push('undefined');
-      if (lines[0] === input) lines.shift();
-      expect(lines).toEqual([...expected, PROMPT]);
-    } else if ('line' in options) {
-      expect(lines[toBeRun.length + options.line!]).toEqual(expected);
-    } else {
-      const echoed = toBeRun.map((a, i) => `${i > 0 ? '... ' : ''}${a}\r`);
-      expect(lines).toEqual([...echoed, expected, PROMPT]);
+  try {
+    for (const [input, expected = [`${input}\r`], options = {} as { line?: number }] of testCases) {
+      const toBeRun = input.split('\n');
+      // Node's REPL marks continued lines with a prompt prefix.  It used to be
+      // `... ` and is `| ` in newer versions, so normalize whichever this node
+      // printed to the marker the expectations below are written with.
+      const lines = (await runAndWait(toBeRun)).map(normalizeContinuationPrompt);
+      if (Array.isArray(expected)) {
+        if (expected.length === 1) expected.push('undefined');
+        if (lines[0] === input) lines.shift();
+        expect(lines).toEqual([...expected, PROMPT]);
+      } else if ('line' in options) {
+        expect(lines[toBeRun.length + options.line!]).toEqual(expected);
+      } else {
+        const echoed = toBeRun.map((a, i) => `${i > 0 ? '... ' : ''}${a}\r`);
+        expect(lines).toEqual([...echoed, expected, PROMPT]);
+      }
     }
+  } finally {
+    // Release the REPL's history file handle.  Node treats a handle closed
+    // during garbage collection as an error, and this is a terminal-mode REPL
+    // so it opened one.
+    replServer.close();
   }
+}
+
+/** Normalize node's multi-line continuation prompt to the marker the expectations use. */
+function normalizeContinuationPrompt(line: string) {
+  for (const prompt of ['| ', '... ']) {
+    if (line.startsWith(prompt)) return `... ${line.slice(prompt.length)}`;
+  }
+  return line;
 }
 
 // copied from https://github.com/nodejs/node/blob/88799930794045795e8abac874730f9eba7e2300/lib/internal/util/inspect.js#L220-L227
