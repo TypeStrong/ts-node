@@ -1186,7 +1186,7 @@ export function createFromPreloadedConfig(foundConfigResult: ReturnType<typeof f
           })
         : undefined;
     const forcedModuleKind = ts7 && nodeModuleEmitKind !== undefined ? nodeModuleEmitKind : undefined;
-    const nativeCompilerOptions = forcedModuleKind
+    const nativeCompilerOptions: _ts.CompilerOptions = forcedModuleKind
       ? {
           ...compilerOptions,
           // [MUST_UPDATE_FOR_NEW_MODULEKIND]
@@ -1194,6 +1194,17 @@ export function createFromPreloadedConfig(foundConfigResult: ReturnType<typeof f
             forcedModuleKind === 'nodeesm' ? ts.ModuleKind.ES2022 ?? ts.ModuleKind.ESNext : ts.ModuleKind.CommonJS,
         }
       : compilerOptions;
+    /**
+     * TypeScript 7 validates option combinations TypeScript 5 accepted: `node16`
+     * and `nodenext` module resolution require `module` to be `node16`/`nodenext`
+     * too (TS5110), and `node10` was removed (TS5108), so there is no compatible
+     * resolution to rewrite the project's value to.  Resolution cannot influence a
+     * single-file emit, so the option is dropped whenever ts-node overrides the
+     * module kind so emit matches how node will run the file.
+     */
+    if (ts7 && (forcedModuleKind !== undefined || overrideModuleType !== undefined)) {
+      delete nativeCompilerOptions.moduleResolution;
+    }
     return (code: string, fileName: string): SourceOutput => {
       let result: _ts.TranspileOutput;
       if (customTranspiler) {

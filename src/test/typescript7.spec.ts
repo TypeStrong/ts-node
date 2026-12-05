@@ -76,6 +76,28 @@ test.suite('typescript 7 (native compiler)', (test) => {
     expect(r.stdout).toBe('42\n');
   });
 
+  test('--transpile-only transpiles a project that pairs `module` with `nodenext` resolution', async () => {
+    // ts-node forces CommonJS emit for a file node will load with `require()`,
+    // which contradicts `moduleResolution: nodenext` unless the resolution mode
+    // is dropped from the single-file emit: the native compiler reports TS5110.
+    const r = await exec(
+      `${tsNodeCmd} ${compilerFlag} --transpile-only --project nodenext/tsconfig.json nodenext/main.ts`
+    );
+    expect(r.err).toBe(null);
+    expect(r.stdout).toBe('Hello, TypeScript 7 nodenext!\n');
+  });
+
+  test('--transpile-only transpiles a file below the project root', async () => {
+    // ts-node always injects `outDir`, and the native compiler validated it
+    // against the project's file list, reporting TS5011 for a file that does not
+    // sit at the root of the tsconfig's include.
+    const r = await exec(
+      `${tsNodeCmd} ${compilerFlag} --transpile-only --project emit/tsconfig.json emit/nested/deep.ts`
+    );
+    expect(r.err).toBe(null);
+    expect(r.stdout).toBe('Hello, TypeScript 7 nested!\n');
+  });
+
   test('--compiler-host is accepted', async () => {
     // It only chooses between TypeScript's two in-process program
     // implementations, so with the native compiler it is a no-op.

@@ -36,6 +36,22 @@ import type { Ts7System } from './system';
 /** Brand used to detect the TypeScript 7 facade and reach its native pieces. */
 export const TS7_SUPPORT = Symbol.for('ts-node.typescript7');
 
+/**
+ * Compiler options that only describe where a *project* emit writes its files.
+ *
+ * Single-file emit writes nothing: it returns text, and ts-node decides where
+ * that goes.  The native compiler still validates these options against the
+ * project it loads through `configFilePath`, where the `outDir` ts-node always
+ * injects and a file below the project root produce
+ *
+ *     TS5011: The common source directory of 'tsconfig.json' is './nested'. The
+ *     'rootDir' setting must be explicitly set to this or another path to adjust
+ *     your output's file layout.
+ *
+ * Nothing that affects a single-file emit lives here, so they are dropped.
+ */
+const PROJECT_OUTPUT_OPTION_NAMES = ['outDir', 'outFile', 'declarationDir', 'tsBuildInfoFile'] as const;
+
 export interface Ts7Support {
   /** The native API client.  Spawns the compiler process on first use. */
   getApi(): NativeAPI;
@@ -227,9 +243,13 @@ export function createTypeScript7Compiler(compilerPath: string, resolveDir: stri
     } = {}
   ): _ts.TranspileOutput {
     const { compilerOptions = {}, fileName = 'module.ts', reportDiagnostics } = transpileOptions;
+    const options = toNativeCompilerOptions(compilerOptions as Record<string, any>);
+    for (const optionName of PROJECT_OUTPUT_OPTION_NAMES) {
+      delete options[optionName];
+    }
     const result = getApi().transpileModule!(input, {
       fileName,
-      compilerOptions: toNativeCompilerOptions(compilerOptions as Record<string, any>),
+      compilerOptions: options,
       reportDiagnostics: reportDiagnostics !== false,
     });
     return {
