@@ -4,11 +4,14 @@ import { CreateOptions, DEFAULTS, OptionBasePaths, RegisterOptions, TSCommon, Ts
 import type { TSInternal } from './ts-compiler-types';
 import { createTsInternals } from './ts-internals';
 import { getDefaultTsconfigJsonForNodeVersion } from './tsconfigs';
+import { createTypeScript7Compiler } from './ts7/compat';
+import { findTypescriptPackageRoot } from './ts7/native-api';
 import {
   assign,
   attemptRequireWithV8CompileCache,
   createProjectLocalResolveHelper,
   getBasePathForProjectLocalDependencyResolution,
+  versionGteLt,
 } from './util';
 
 /**
@@ -36,8 +39,9 @@ function fixConfig(ts: TSCommon, config: _ts.ParsedCommandLine) {
   delete config.options.emitDeclarationOnly;
 
   // Target ES5 output by default (instead of ES3).
+  // TypeScript 7 dropped ES5 emit, so it targets ES2015 instead.
   if (config.options.target === undefined) {
-    config.options.target = ts.ScriptTarget.ES5;
+    config.options.target = ts.ScriptTarget.ES5 ?? ts.ScriptTarget.ES2015;
   }
 
   // Target CommonJS modules by default (instead of magically switching to ES6 when the target is ES6).
@@ -319,7 +323,7 @@ export function readConfig(
  */
 export function resolveAndLoadCompiler(name: string | undefined, relativeToPath: string) {
   const { compiler } = resolveCompiler(name, relativeToPath);
-  const ts = loadCompiler(compiler);
+  const ts = loadCompiler(compiler, relativeToPath);
   return { compiler, ts };
 }
 
@@ -329,9 +333,29 @@ function resolveCompiler(name: string | undefined, relativeToPath: string) {
   return { compiler };
 }
 
-/** @internal */
-export function loadCompiler(compiler: string): TSCommon {
-  return attemptRequireWithV8CompileCache(require, compiler);
+/**
+ * Load the TypeScript compiler.
+ *
+ * TypeScript 6 and below ship a JavaScript implementation whose entrypoint is
+ * the `ts` namespace itself.  TypeScript 7 is a native compiler: its entrypoint
+ * only reports the version, and the compiler API is a separate, ESM-only module
+ * that drives the native binary.  For TypeScript 7 we therefore return a
+ * compatibility facade instead (see `./ts7/compat`).
+ *
+ * @internal
+ */
+export function loadCompiler(compiler: string, resolveDir?: string): TSCommon {
+  const loaded = attemptRequireWithV8CompileCache(require, compiler);
+  if (
+    loaded &&
+    typeof loaded === 'object' &&
+    typeof loaded.version === 'string' &&
+    versionGteLt(loaded.version, '7.0.0')
+  ) {
+    const packageRoot = findTypescriptPackageRoot(compiler);
+    return createTypeScript7Compiler(compiler, resolveDir ?? packageRoot ?? dirname(compiler));
+  }
+  return loaded;
 }
 
 /**

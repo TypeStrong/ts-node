@@ -55,6 +55,10 @@ jobs:
     needs: lint-build
     name: "Test: ${{ matrix.os }}, node ${{ matrix.node }}, TS ${{ matrix.typescript }}"
     runs-on: ${{ matrix.os }}-latest
+    # Entries marked `experimental: true` run the suite against a node version
+    # whose support is not finished yet, so their failures are reported but do
+    # not fail the workflow.  Remove the flag once they are green.
+    continue-on-error: ${{ matrix.experimental == true }}
     env:
       TEST_MATRIX_NODE_VERSION: ${{ matrix.node }}
       TEST_MATRIX_TYPESCRIPT_VERSION: ${{ matrix.typescript }}
@@ -63,14 +67,19 @@ jobs:
       matrix:
         os: [ubuntu, windows]
         # Don't forget to add all new flavors to this list!
-        flavor: [1, 2, 3, 4, 5, 6, 7]
+        flavor: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         include:
+          # `typescript@latest` is now the native compiler.  It needs node with
+          # `require(esm)` and only gained a JavaScript API in 7.1, so the
+          # required entries test the newest JavaScript-stable compiler.
+          # TypeScript 7 is tested by the `typescript-7` devDependency and its
+          # own spec, which skips on node versions that cannot load it.
           # Node 16
           - flavor: 1
             node: 16
             nodeFlag: 16
-            typescript: latest
-            typescriptFlag: latest
+            typescript: 5
+            typescriptFlag: 5
           - flavor: 2
             node: 16
             nodeFlag: 16
@@ -85,25 +94,49 @@ jobs:
           - flavor: 4
             node: 18
             nodeFlag: 18
-            typescript: latest
-            typescriptFlag: latest
+            typescript: 5
+            typescriptFlag: 5
+          # `typescript@next` is now a native development build, which node 18
+          # cannot load at all.
           - flavor: 5
             node: 18
             nodeFlag: 18
             typescript: next
             typescriptFlag: next
+            experimental: true
           # Node 20
           - flavor: 6
             node: 20
             nodeFlag: 20
-            typescript: latest
-            typescriptFlag: latest
+            typescript: 5
+            typescriptFlag: 5
           # Node nightly
           - flavor: 7
             node: 21-nightly
             nodeFlag: 21_nightly
-            typescript: latest
-            typescriptFlag: latest
+            typescript: 5
+            typescriptFlag: 5
+          # Newer node LTS lines.  Node 22 changed module loading in ways the
+          # test suite has not caught up with yet (see the experimental
+          # entries' failures in CI), so they are reported but not blocking.
+          - flavor: 8
+            node: 22
+            nodeFlag: 22
+            typescript: 5
+            typescriptFlag: 5
+            experimental: true
+          - flavor: 9
+            node: 24
+            nodeFlag: 24
+            typescript: 5
+            typescriptFlag: 5
+            experimental: true
+          - flavor: 10
+            node: 26
+            nodeFlag: 26
+            typescript: 5
+            typescriptFlag: 5
+            experimental: true
     steps:
       # checkout code
       - name: Checkout

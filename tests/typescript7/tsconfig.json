@@ -1,0 +1,1 @@
+{ "compilerOptions": { "target": "es2022", "module": "commonjs", "strict": true }, "include": ["*.ts"] }
