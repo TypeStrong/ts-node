@@ -39,7 +39,6 @@ const { NativeModule } = require('./node-nativemodule');
 const {
   realpathSync,
   statSync,
-  Stats,
 } = require('fs');
 // const { getOptionValue } = require('internal/options');
 const { getOptionValue } = require('./node-options');
@@ -143,7 +142,10 @@ const packageJSONCache = new SafeMap();  /* string -> PackageConfig */
 const statSupportsThrowIfNoEntry = versionGteLt(process.versions.node, '15.3.0') ||
   versionGteLt(process.versions.node, '14.17.0', '15.0.0');
 const tryStatSync = statSupportsThrowIfNoEntry ? tryStatSyncWithoutErrors : tryStatSyncWithErrors;
-const statsIfNotFound = new Stats();
+const statsIfNotFound = {
+  isFile() { return false; },
+  isDirectory() { return false; },
+};
 function tryStatSyncWithoutErrors(path) {
   const stats = statSync(path, { throwIfNoEntry: false });
   if(stats != null) return stats;

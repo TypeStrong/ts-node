@@ -108,3 +108,12 @@ test.suite('issue #1098', (test) => {
     ]);
   });
 });
+
+test('#2116 regression test: getNodeEsmResolver does not emit DEP0180 fs.Stats deprecation warning', async () => {
+  const r = await exec({
+    cmd: `node --throw-deprecation -e "const tsNode = require('ts-node'); const s = tsNode.create({ skipProject: true }); const resolver = s.getNodeEsmResolver(); try { resolver.defaultResolve('./does-not-exist-2116.ts', { parentURL: require('url').pathToFileURL(process.cwd() + '/index.ts').href }); } catch (e) { if (!e.message.includes('Cannot find module')) throw e; }"`,
+  });
+
+  exp(r.err).toBeNull();
+  exp(r.stderr).not.toContain('DEP0180');
+});
