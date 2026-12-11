@@ -602,7 +602,9 @@ export function createFromPreloadedConfig(foundConfigResult: ReturnType<typeof f
   const readFile = options.readFile || ts.sys.readFile;
   const fileExists = options.fileExists || ts.sys.fileExists;
   // typeCheck can override transpileOnly, useful for CLI flag to override config file
-  const transpileOnly = (options.transpileOnly === true || options.swc === true) && options.typeCheck !== true;
+  const transpileOnly =
+    (options.transpileOnly === true || options.swc === true || options.typeCheck === false) &&
+    options.typeCheck !== true;
   let transpiler: RegisterOptions['transpiler'] | undefined = undefined;
   let transpilerBasePath: string | undefined = undefined;
   if (options.transpiler) {
@@ -655,7 +657,7 @@ export function createFromPreloadedConfig(foundConfigResult: ReturnType<typeof f
     getCanonicalFileName: ts.sys.useCaseSensitiveFileNames ? (x) => x : (x) => x.toLowerCase(),
   };
 
-  if (options.transpileOnly && typeof transformers === 'function') {
+  if (transpileOnly && typeof transformers === 'function') {
     throw new TypeError('Transformers function is unavailable in "--transpile-only"');
   }
   let createTranspiler = initializeTranspilerFactory();
