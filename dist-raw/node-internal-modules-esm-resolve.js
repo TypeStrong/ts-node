@@ -419,7 +419,7 @@ function resolvePackageTargetString(
       } catch {}
       if (!isURL) {
         const exportTarget = pattern ?
-          StringPrototypeReplace(target, patternRegEx, subpath) :
+          StringPrototypeReplace(target, patternRegEx, () => subpath) :
           target + subpath;
         return packageResolve(exportTarget, packageJSONUrl, conditions);
       }
@@ -437,14 +437,14 @@ function resolvePackageTargetString(
   if (!StringPrototypeStartsWith(resolvedPath, packagePath))
     throwInvalidPackageTarget(match, target, packageJSONUrl, internal, base);
 
-  if (subpath === '') return resolved;
+  if (!pattern && subpath === '') return resolved;
 
   if (RegExpPrototypeTest(invalidSegmentRegEx, subpath))
     throwInvalidSubpath(match + subpath, packageJSONUrl, internal, base);
 
   if (pattern)
     return new URL(StringPrototypeReplace(resolved.href, patternRegEx,
-                                          subpath));
+                                          () => subpath));
   return new URL(subpath, resolved);
 }
 
@@ -546,6 +546,55 @@ function isConditionalExportsMainSugar(exports, packageJSONUrl, base) {
   return isConditionalSugar;
 }
 
+function patternKeyCompare(a, b) {
+  const aPatternIndex = StringPrototypeIndexOf(a, '*');
+  const bPatternIndex = StringPrototypeIndexOf(b, '*');
+  const baseLenA = aPatternIndex === -1 ? a.length : aPatternIndex + 1;
+  const baseLenB = bPatternIndex === -1 ? b.length : bPatternIndex + 1;
+  if (baseLenA > baseLenB) return -1;
+  if (baseLenB > baseLenA) return 1;
+  if (aPatternIndex === -1) return 1;
+  if (bPatternIndex === -1) return -1;
+  if (a.length > b.length) return -1;
+  if (b.length > a.length) return 1;
+  return 0;
+}
+
+function findBestPatternMatch(matchObj, matchKey) {
+  let bestMatch = '';
+  let bestMatchSubpath = '';
+  let bestMatchIsPattern = false;
+  const keys = ObjectGetOwnPropertyNames(matchObj);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const patternIndex = StringPrototypeIndexOf(key, '*');
+    if (patternIndex !== -1) {
+      if (StringPrototypeIndexOf(key, '*', patternIndex + 1) !== -1)
+        continue;
+      const patternBase = StringPrototypeSlice(key, 0, patternIndex);
+      const patternTrailer = StringPrototypeSlice(key, patternIndex + 1);
+      if (StringPrototypeStartsWith(matchKey, patternBase) &&
+          matchKey.length >= key.length &&
+          StringPrototypeEndsWith(matchKey, patternTrailer) &&
+          (!bestMatch || patternKeyCompare(key, bestMatch) < 0)) {
+        bestMatch = key;
+        bestMatchSubpath = StringPrototypeSlice(
+          matchKey, patternIndex, matchKey.length - patternTrailer.length);
+        bestMatchIsPattern = true;
+      }
+    } else if (key[key.length - 1] === '/' &&
+      StringPrototypeStartsWith(matchKey, key) &&
+      (!bestMatch || patternKeyCompare(key, bestMatch) < 0)) {
+      bestMatch = key;
+      bestMatchSubpath = StringPrototypeSlice(matchKey, key.length);
+      bestMatchIsPattern = false;
+    }
+  }
+  return bestMatch ?
+    { bestMatch, subpath: bestMatchSubpath, pattern: bestMatchIsPattern } :
+    undefined;
+}
+
 /**
  * @param {URL} packageJSONUrl
  * @param {string} packageSubpath
@@ -560,7 +609,8 @@ function packageExportsResolve(
   if (isConditionalExportsMainSugar(exports, packageJSONUrl, base))
     exports = { '.': exports };
 
-  if (ObjectPrototypeHasOwnProperty(exports, packageSubpath)) {
+  if (ObjectPrototypeHasOwnProperty(exports, packageSubpath) &&
+      StringPrototypeIndexOf(packageSubpath, '*') === -1) {
     const target = exports[packageSubpath];
     const resolved = resolvePackageTarget(
       packageJSONUrl, target, '', packageSubpath, base, false, false, conditions
@@ -570,28 +620,10 @@ function packageExportsResolve(
     return { resolved, exact: true };
   }
 
-  let bestMatch = '';
-  const keys = ObjectGetOwnPropertyNames(exports);
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    if (key[key.length - 1] === '*' &&
-        StringPrototypeStartsWith(packageSubpath,
-                                  StringPrototypeSlice(key, 0, -1)) &&
-        packageSubpath.length >= key.length &&
-        key.length > bestMatch.length) {
-      bestMatch = key;
-    } else if (key[key.length - 1] === '/' &&
-      StringPrototypeStartsWith(packageSubpath, key) &&
-      key.length > bestMatch.length) {
-      bestMatch = key;
-    }
-  }
-
-  if (bestMatch) {
+  const matched = findBestPatternMatch(exports, packageSubpath);
+  if (matched) {
+    const { bestMatch, subpath, pattern } = matched;
     const target = exports[bestMatch];
-    const pattern = bestMatch[bestMatch.length - 1] === '*';
-    const subpath = StringPrototypeSubstr(packageSubpath, bestMatch.length -
-      (pattern ? 1 : 0));
     const resolved = resolvePackageTarget(packageJSONUrl, target, subpath,
                                           bestMatch, base, pattern, false,
                                           conditions);
@@ -616,35 +648,18 @@ function packageImportsResolve(name, base, conditions) {
     packageJSONUrl = pathToFileURL(packageConfig.pjsonPath);
     const imports = packageConfig.imports;
     if (imports) {
-      if (ObjectPrototypeHasOwnProperty(imports, name)) {
+      if (ObjectPrototypeHasOwnProperty(imports, name) &&
+          StringPrototypeIndexOf(name, '*') === -1) {
         const resolved = resolvePackageTarget(
           packageJSONUrl, imports[name], '', name, base, false, true, conditions
         );
         if (resolved !== null)
           return { resolved, exact: true };
       } else {
-        let bestMatch = '';
-        const keys = ObjectGetOwnPropertyNames(imports);
-        for (let i = 0; i < keys.length; i++) {
-          const key = keys[i];
-          if (key[key.length - 1] === '*' &&
-              StringPrototypeStartsWith(name,
-                                        StringPrototypeSlice(key, 0, -1)) &&
-              name.length >= key.length &&
-              key.length > bestMatch.length) {
-            bestMatch = key;
-          } else if (key[key.length - 1] === '/' &&
-            StringPrototypeStartsWith(name, key) &&
-            key.length > bestMatch.length) {
-            bestMatch = key;
-          }
-        }
-
-        if (bestMatch) {
+        const matched = findBestPatternMatch(imports, name);
+        if (matched) {
+          const { bestMatch, subpath, pattern } = matched;
           const target = imports[bestMatch];
-          const pattern = bestMatch[bestMatch.length - 1] === '*';
-          const subpath = StringPrototypeSubstr(name, bestMatch.length -
-            (pattern ? 1 : 0));
           const resolved = resolvePackageTarget(
             packageJSONUrl, target, subpath, bestMatch, base, pattern, true,
             conditions);
