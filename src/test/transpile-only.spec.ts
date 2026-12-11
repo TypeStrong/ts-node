@@ -42,3 +42,35 @@ test.suite('verbatimModuleSyntax w/transpileOnly should not raise configuration 
     service.compile('const foo: string = 123', 'module.ts');
   });
 });
+
+test('should skip type-checking when typeCheck is false (#2127)', async (t) => {
+  const service = t.context.tsNodeUnderTest.create({
+    skipProject: true,
+    typeCheck: false,
+  });
+  expect(service.transpileOnly).toBe(true);
+  expect(() => service.compile('const foo: string = 123;', 'module.ts')).not.toThrow();
+
+  const overridden = t.context.tsNodeUnderTest.create({
+    skipProject: true,
+    transpileOnly: true,
+    typeCheck: true,
+  });
+  expect(overridden.transpileOnly).toBe(false);
+  expect(() => overridden.compile('const foo: string = 123;', 'module.ts')).toThrow(
+    "Type 'number' is not assignable to type 'string'"
+  );
+});
+
+test('should skip type-checking when TS_NODE_TYPE_CHECK=false (#2127)', async () => {
+  const r = await exec(
+    `${CMD_TS_NODE_WITH_PROJECT_FLAG} -e "const foo: string = 123 as any; const bar: string = 456;"`,
+    {
+      env: {
+        ...process.env,
+        TS_NODE_TYPE_CHECK: 'false',
+      },
+    }
+  );
+  expect(r.err).toBeNull();
+});
